@@ -31,6 +31,9 @@ Run the StallGuard-based flow test (Auto-SGT → Coarse → Bisection → Verifi
 | `BDWIDTH` | auto (config `bdwidth`) | bdwidth sensor (name, `auto`, or `none`) whose motion counter is read before and after every step. Switched to motion-only (and `M221 S100`) for the test, restored at the end. Feeds the `bdw_cmd_mm`, `bdw_meas_mm` and `bdw_ratio` CSV columns. Triggers only through `BDW_MIN_RATIO` |
 | `BDW_MIN_RATIO` | 0.6 (config `bdw_min_ratio`) | Fail a step when BDWidth saw less than this fraction of the expected filament feed (scale-corrected by the earlier steps' median). Coarse on purpose: the sensor is good for "filament stopped", not for a few percent of slip. `0` = record only |
 | `ENCODER` | auto (config `encoder`) | Klipper `[filament_motion_sensor]` (e.g. BTT SFS) used for a "filament stopped" check when no bdwidth is found: name, `auto` or `none`. Its runout action is disabled during the test and restored after. Adds the `enc_gap_mm` CSV column |
+| `BUFFER` | auto (config `buffer`) | Synced `[filament_buffer]` used as the feed sensor when there is no BDWidth: `auto` or `none`. The test syncs it if needed, measures the feed from its average rate, stops on a jam (slider at its full end for `buffer_jam_mm`), and restores its trim and sync state |
+| `SPOOLMAN` | 1 | 0 = don't read the active spool from Spoolman (config `spoolman_url`, `spoolman_fields`) |
+| `FILAMENT_NAME` etc. | from Spoolman | Replace one Spoolman field for this run: the upper-case CSV key, underscores for spaces |
 | `ENCODER_GAP` | 0 = auto (config `encoder_gap`) | Fail a step when the extruder pushed this many mm past the encoder's last pulse. Auto = 2 × the sensor's `detection_length`, at least 10 mm |
 | `NO_HTML` | 0 | Set 1 to skip HTML report |
 | `SKIP_TMC_CHECK` | 0 | Set 1 to bypass config validation |

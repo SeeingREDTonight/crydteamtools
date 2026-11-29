@@ -206,6 +206,29 @@ take their defaults from the config options `bdwidth`, `bdw_min_ratio`,
 settings template), so `CRYD_FLOW_TEST` and the GUI — which pass none of
 them — can use them too. `TEMP` and `MATERIAL` are command-only.
 
+### Filament buffer as the feed sensor
+
+Without a BDWidth, a `[filament_buffer]` (Kalico kalico-filament-buffer
+plugin, e.g. Mellow LLL Plus) is used. The test syncs it if it is not
+synced (an unsynced buffer leaves the extruder dragging the filament
+through the idle buffer gears), samples its applied multiplier and slider
+zone at 10 Hz, and takes the average multiplier over a step as the
+measured feed ratio (the slider holds only ~30 mm of slack). A slider at
+its full end for `buffer_jam_mm` (25) ends the rep as a jam; under
+`BDW_MIN_RATIO` of the commanded feed fails the step; slider at its
+relaxed end for over half a step is reported as "buffer can't keep up".
+The trim the buffer started with and its sync state are restored, so
+slips during the test are not learned or saved. CSV columns `buf_*`.
+
+### Spoolman
+
+With Spoolman configured in Moonraker, the active spool's data is read
+via `/server/spoolman/spool_id` and the Spoolman proxy and written to the
+CSV header (fields set by `spoolman_fields`, each replaceable for one run
+by its upper-case key on the command). Its material is used like
+`MATERIAL=` when that is not given. `spoolman_url: none` or `SPOOLMAN=0`
+turns it off; an unreachable Moonraker or no active spool is skipped.
+
 ### Slip start (report only, needs bdwidth)
 
 The 60 % feed check only catches a filament that stopped; partial slip

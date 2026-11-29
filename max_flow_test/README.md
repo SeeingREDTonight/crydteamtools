@@ -42,6 +42,10 @@ What it adds on top of the stock StallGuard detection:
   - the **heater duty collapses** (more flow commanded, less heat taken
     — the filament stopped arriving), or
   - a **BDWidth** motion sensor sees under 60 % of the commanded feed, or
+  - a synced **filament buffer** (`[filament_buffer]`, e.g. a Mellow LLL
+    Plus on the kalico-filament-buffer plugin) measures under 60 % of
+    the commanded feed, or its slider sits at the full end for 25 mm
+    (jam), or
   - a **`[filament_motion_sensor]`** (BTT SFS etc.) sees no pulse for
     too long.
 
@@ -55,8 +59,21 @@ What it adds on top of the stock StallGuard detection:
   still stops a real stall).
 - **Melt limit** (report only): where heat per mm³ falls below 85 % of
   the low-flow line — usually the number for the slicer.
-- **Slip start** (report only, BDWidth): the flow from which feed stays
-  under 90 % — partial slip that does not stop the test.
+- **Slip start** (report only, BDWidth or buffer): the flow from which
+  feed stays under 90 % — partial slip that does not stop the test.
+- **Filament buffer as the feed sensor.** Without a BDWidth, a
+  `[filament_buffer]` is used: the test syncs it if it isn't (otherwise
+  the extruder drags the filament through the idle buffer), and since
+  the slider only holds ~30 mm of slack, the buffer's average feed rate
+  over a step is what the extruder actually took in. Its learned trim
+  and sync state are put back afterwards, so the test's slips are not
+  learned. A slider stuck at its relaxed end is reported as *buffer
+  can't keep up*, not as an extruder failure.
+- **Spoolman.** With Spoolman set up in Moonraker, the active spool's
+  vendor, name, material, colour, density and more go into the CSV
+  header, and its material is used like `MATERIAL=` when that is not
+  given. Fields are configurable (`spoolman_fields`) and any can be
+  replaced for one run on the command line.
 - **Heat-up, idle baselines and MPC:** `TEMP=` heats and waits within
   1 °C; idle heater duty is measured before and after (drift
   correction); `MATERIAL=` records the filament and sets Kalico MPC's
@@ -136,7 +153,13 @@ encoder: auto          # [filament_motion_sensor] used without BDWidth
 encoder_gap: 0         # mm without a pulse = stopped; 0 = auto
 idle_settle: 20        # s settle before each idle heater reading
 idle_measure: 60       # s idle reading; 0 = off (no melt limit)
+buffer: auto           # synced [filament_buffer] as feed sensor, or none
+buffer_jam_mm: 25      # mm at the buffer's full end that count as a jam
+spoolman_url: http://localhost:7125   # none = don't read Spoolman
 ```
+
+`spoolman_fields` (see the template) picks which spool fields go into
+the CSV, as `csv key: spool field`.
 
 Setting these in the file is also how the `CRYD_FLOW_TEST` macro and the
 GUI use them — neither passes these parameters on.
@@ -183,7 +206,10 @@ TMC_FLOW_FIND_MAX START=25 COARSE_STEP=5 MAX=100 TEMP=240 MATERIAL=PLA
 | `SETTLE` / `IDLE` | 20 / 60 (`idle_settle` / `idle_measure`) | Seconds of settle and idle heater measurement before and after the run. `IDLE=0` turns it off (and the melt limit with it). |
 | `BDWIDTH` | auto (`bdwidth`) | BDWidth sensor name, `auto` or `none`. |
 | `BDW_MIN_RATIO` | 0.6 (`bdw_min_ratio`) | Feed-check limit; 0 = record only. |
-| `ENCODER` / `ENCODER_GAP` | auto / 0 (`encoder` / `encoder_gap`) | `[filament_motion_sensor]` name and the mm without a pulse that counts as stopped (0 = auto). Used only without BDWidth. |
+| `ENCODER` / `ENCODER_GAP` | auto / 0 (`encoder` / `encoder_gap`) | `[filament_motion_sensor]` name and the mm without a pulse that counts as stopped (0 = auto). Used only without BDWidth and buffer. |
+| `BUFFER` | auto (`buffer`) | Synced `[filament_buffer]` as the feed sensor (`auto` / `none`). Used only without BDWidth. |
+| `SPOOLMAN` | 1 (command only) | 0 = don't read the active spool from Spoolman. |
+| `FILAMENT_NAME`, `FILAMENT_VENDOR`, … | from Spoolman | Replace one Spoolman field for this run (upper-case CSV key; underscores become spaces). |
 
 The `CRYD_FLOW_TEST` macro and the GUI do not pass these parameters on:
 set the config options above instead, and heat the hotend yourself.

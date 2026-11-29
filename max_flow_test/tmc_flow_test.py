@@ -521,6 +521,32 @@ class TMCFlowTest:
         self.cfg_bdw_min_ratio = config.getfloat(
             'bdw_min_ratio', 0.6, minval=0., maxval=0.95)
         self.cfg_encoder = config.get('encoder', 'auto').strip() or 'auto'
+        # [filament_buffer] (synced LLL Plus / Kalico filament buffer)
+        # used as the feed sensor when there is no BDWidth: auto | none.
+        self.cfg_buffer = config.get('buffer', 'auto').strip() or 'auto'
+        # mm of commanded extrusion the buffer slider may sit at its full
+        # (compressed) end while feeding at its lowest rate before the
+        # step counts as a jam. Same idea as the plugin's own
+        # compression fault.
+        self.cfg_buffer_jam_mm = config.getfloat(
+            'buffer_jam_mm', 25.0, above=5.0)
+        # Spoolman: the active spool's filament data goes into the CSV
+        # header. Moonraker address; 'none' turns it off.
+        self.spoolman_url = (config.get('spoolman_url',
+                                        'http://localhost:7125').strip()
+                             .rstrip('/'))
+        # CSV header key: spool field path (dots go into nested
+        # objects). Edit to add, drop or rename fields; any of these can
+        # also be replaced for one run on the command line by its
+        # upper-case key, e.g. FILAMENT_NAME=Sunlu_ABS.
+        self.spoolman_fields = []
+        raw = config.get('spoolman_fields', ', '.join(
+            '%s: %s' % kv for kv in self.SPOOLMAN_FIELDS_DEFAULT))
+        for item in raw.replace('\n', ',').split(','):
+            if ':' in item:
+                k, v = item.split(':', 1)
+                if k.strip() and v.strip():
+                    self.spoolman_fields.append((k.strip(), v.strip()))
         self.cfg_encoder_gap = config.getfloat('encoder_gap', 0., minval=0.)
         self.cfg_idle_settle = config.getfloat(
             'idle_settle', 20., minval=0., maxval=900.)
@@ -984,7 +1010,10 @@ class TMCFlowTest:
             data_header = (",t_s,idle_pwm,melt_duty,"
                            "melt_duty_per_flow,melt_fit_pct,"
                            "bdw_cmd_mm,bdw_meas_mm,bdw_ratio,"
-                           "enc_gap_mm")
+                           "enc_gap_mm,"
+                           "buf_cmd_mm,buf_fed_mm,buf_ratio,"
+                           "buf_pos1_pct,buf_pos3_pct,buf_full_entries,"
+                           "buf_trim")
             f.write(base_header + extra_header + data_header + "\n")
 
             # Heat per mm³ vs the fitted low-flow line, in % (only once
@@ -1105,6 +1134,20 @@ class TMCFlowTest:
                     f_or(b.get('meas_mm'), '%.1f'),
                     f_or(b.get('ratio'), '%.4f'),
                     f_or((r.get('enc') or {}).get('gap_mm'), '%.1f'),
+                ]
+                bf = r.get('buf') or {}
+                data_cols += [
+                    f_or(bf.get('cmd_mm'), '%.1f'),
+                    f_or(bf.get('fed_mm'), '%.1f'),
+                    f_or(bf.get('ratio'), '%.4f'),
+                    f_or(bf['pos1_share'] * 100
+                         if bf.get('pos1_share') is not None else None,
+                         '%.1f'),
+                    f_or(bf['pos3_share'] * 100
+                         if bf.get('pos3_share') is not None else None,
+                         '%.1f'),
+                    f_or(bf.get('pos3_entries'), '%d'),
+                    f_or(bf.get('trim'), '%.4f'),
                 ]
                 f.write(base_row
                         + ("," + ",".join(extra_cols)
@@ -1512,7 +1555,7 @@ class TMCFlowTest:
             "<th>Temp avg (°C)</th><th>Heater duty</th><th>t (s)</th>"
             "<th>Idle duty</th><th>Melt duty</th><th>Melt / mm³</th>"
             "<th>vs low-flow line</th>"
-            "<th>BDW cmd (mm)</th><th>BDW meas (mm)</th><th>BDW feed</th>"
+            "<th>Feed cmd (mm)</th><th>Feed meas (mm)</th><th>Feed</th>"
             "<th>Encoder gap (mm)</th>"
             % (sg_label, sg_label, sg_label, sg_label))
 
@@ -1591,7 +1634,7 @@ class TMCFlowTest:
         if meta.get('slip_onset'):
             hero_html += (
                 '<div class="summary" style="margin-top:12px">'
-                '<strong>Slip start (BDWidth feed):</strong> %s</div>'
+                '<strong>Slip start (filament feed):</strong> %s</div>'
                 % meta['slip_onset'])
 
         # Insights cards: 4 quick-glance summaries
@@ -2334,8 +2377,9 @@ footer a:hover { text-decoration: underline; }
       <canvas id="cmpMeltChart"></canvas>
     </div>
     <div class="chart-card">
-      <div class="chart-explainer"><strong>BDWidth feed</strong> — filament
-        the motion sensor saw vs commanded.</div>
+      <div class="chart-explainer"><strong>Filament feed</strong> — filament
+        the motion sensor (BDWidth) or the synced buffer measured vs
+        commanded.</div>
       <canvas id="cmpBdwChart"></canvas>
     </div>
     <div class="chart-card">
@@ -2351,10 +2395,12 @@ footer a:hover { text-decoration: underline; }
         idle compared with the straight line fitted through the healthy
         low-flow steps. Flat near 100 %% = the plastic fully melts; the
         first drop below the dashed 85 %% line is the <em>melt limit</em>
-        (print quality). <strong>BDWidth feed</strong> (orange): filament
-        the motion sensor saw entering the extruder vs commanded. A sharp
-        drop means slip or a stall; the red dashed line is the feed-check
-        limit. Sensor accuracy depends on the filament surface.
+        (print quality). <strong>Filament feed</strong> (orange): filament
+        entering the extruder vs commanded — seen by a BDWidth, or measured
+        by a synced filament buffer (its average feed rate). A sharp drop
+        means slip or a stall; the red dashed line is the feed-check limit.
+        BDWidth accuracy depends on the filament surface; the buffer is
+        accurate to about ±30 mm per step.
       </div>
       <canvas id="meltChart"></canvas>
     </div>
@@ -3112,7 +3158,7 @@ new Chart(document.getElementById('cvChart'), {
             { label: 'Heat vs low-flow line (%%)', data: meltPts,
               borderColor: '#388bfd', backgroundColor: '#388bfd',
               tension: 0, pointRadius: 3 },
-            { label: 'BDWidth feed (%%)', data: bdwPts,
+            { label: 'Filament feed (%%)', data: bdwPts,
               borderColor: '#d29922', backgroundColor: '#d29922',
               tension: 0, pointRadius: 3 },
         ]},
@@ -3206,8 +3252,10 @@ new Chart(document.getElementById('cvChart'), {
                 }
             }
         }
-        run.bdw = rows.filter(r => num(r.bdw_ratio) !== null)
-            .map(r => ({x: num(r.flow_mm3s), y: num(r.bdw_ratio) * 100}));
+        const feedOf = r => (num(r.bdw_ratio) !== null ? num(r.bdw_ratio)
+                                                        : num(r.buf_ratio));
+        run.bdw = rows.filter(r => feedOf(r) !== null)
+            .map(r => ({x: num(r.flow_mm3s), y: feedOf(r) * 100}));
         run.sg = rows.filter(r => num(r.sg_median) !== null)
             .map(r => ({x: num(r.flow_mm3s), y: num(r.sg_median)}))
             .sort((u, v) => u.x - v.x);
@@ -3247,7 +3295,7 @@ new Chart(document.getElementById('cvChart'), {
         draw('cmpMeltChart', 'fitPct', '%% of low-flow line',
              { knee: { type: 'line', scaleID: 'y', value: meltKneePct,
                        borderColor: 'rgba(56,139,253,0.5)', borderDash: [6, 4] } });
-        draw('cmpBdwChart', 'bdw', 'BDWidth feed (%%)',
+        draw('cmpBdwChart', 'bdw', 'Filament feed (%%)',
              bdwMinPct > 0 ? { feed: { type: 'line', scaleID: 'y',
                        value: bdwMinPct, borderColor: 'rgba(248,81,73,0.5)',
                        borderDash: [6, 4] } } : {});
@@ -4175,6 +4223,268 @@ new Chart(document.getElementById('cvChart'), {
                               "FILAMENT_HEAT_CAPACITY=%.2f"
                               % (e, d, c))
 
+    SPOOLMAN_FIELDS_DEFAULT = (
+        ('spool_id', 'id'),
+        ('filament_vendor', 'filament.vendor.name'),
+        ('filament_name', 'filament.name'),
+        ('material', 'filament.material'),
+        ('filament_color', 'filament.color_hex'),
+        ('filament_density', 'filament.density'),
+        ('filament_spool_diameter', 'filament.diameter'),
+        ('spoolman_extruder_temp', 'filament.settings_extruder_temp'),
+        ('spool_remaining_g', 'remaining_weight'),
+        ('spool_lot', 'lot_nr'),
+    )
+
+    # ─── Spoolman (via Moonraker) ─────────────────────────────────
+    def _http_json(self, url, body=None, timeout=2.0):
+        import json as _json
+        import urllib.request as _ur
+        data = None
+        headers = {}
+        if body is not None:
+            data = _json.dumps(body).encode('utf-8')
+            headers['Content-Type'] = 'application/json'
+        req = _ur.Request(url, data=data, headers=headers)
+        with _ur.urlopen(req, timeout=timeout) as resp:
+            return _json.loads(resp.read().decode('utf-8'))
+
+    @staticmethod
+    def _dig(obj, path):
+        for part in path.split('.'):
+            if not isinstance(obj, dict) or part not in obj:
+                return None
+            obj = obj[part]
+        return obj
+
+    def _spoolman_info(self, gcmd):
+        """{csv key: value} for the active spool, or {} when Spoolman is
+        off, not configured in Moonraker, or no spool is active. Never
+        raises: the test does not depend on it."""
+        url = self.spoolman_url
+        if not url or url.lower() in ('none', 'off', '0'):
+            return {}
+        try:
+            r = self._http_json(url + '/server/spoolman/spool_id')
+            spool_id = (r.get('result') or {}).get('spool_id')
+        except Exception as e:
+            logging.info("tmc_flow_test: Spoolman not reachable: %s", e)
+            return {}
+        if spool_id is None:
+            gcmd.respond_info("Spoolman: no active spool — filament "
+                              "details not recorded.")
+            return {}
+        try:
+            r = self._http_json(url + '/server/spoolman/proxy', body={
+                'request_method': 'GET',
+                'path': '/v1/spool/%d' % int(spool_id)})
+            spool = r.get('result', r.get('response', r))
+            if not isinstance(spool, dict) or 'id' not in spool:
+                raise ValueError("unexpected reply")
+        except Exception as e:
+            gcmd.respond_info("Spoolman: could not read spool %s (%s) — "
+                              "filament details not recorded."
+                              % (spool_id, e))
+            return {}
+        out = {}
+        for key, path in self.spoolman_fields:
+            v = self._dig(spool, path)
+            if v is None or v == '':
+                continue
+            if isinstance(v, float):
+                v = round(v, 3)
+            out[key] = str(v).replace('\n', ' ').strip()
+        return out
+
+    # ─── Filament buffer (Kalico [filament_buffer]) ───────────────
+    # A synced buffer (Mellow LLL Plus with the SettlingAbyss96
+    # kalico-filament-buffer plugin) feeds slightly more or less than
+    # the extruder depending on where its slider sits. The slider only
+    # holds ~30 mm of slack, so over a step what the buffer fed must
+    # equal what the extruder actually took in, give or take that: the
+    # buffer's average applied multiplier IS the measured feed ratio.
+    # A slider held at its compressed end while the buffer feeds at its
+    # lowest rate means the extruder is not taking filament in (jam).
+    # A slider held at its relaxed end means the buffer cannot keep up.
+    BUFFER_SAMPLE_S = 0.1
+    BUFFER_LIMITED_SHARE = 0.5   # share of a step at pos1 = can't keep up
+
+    def _resolve_buffer(self, gcmd, param):
+        if param.lower() in ('none', 'off', '0'):
+            return None
+        o = self.printer.lookup_object('filament_buffer', None)
+        if o is None:
+            if param.lower() != 'auto':
+                gcmd.respond_info("Filament buffer not found — skipped.")
+            return None
+        if not all(hasattr(o, a) for a in ('ctrl', 'applied_mult',
+                                           'synced')):
+            gcmd.respond_info("[filament_buffer] has an unknown version "
+                              "(no ctrl / applied_mult) — not used.")
+            return None
+        try:
+            st = o.get_status(self.reactor.monotonic())
+        except Exception:
+            st = {}
+        if st.get('inlet') is False or st.get('filament_detected') is False:
+            gcmd.respond_info("Filament buffer: no filament at the inlet "
+                              "— not used.")
+            return None
+        if getattr(o, 'extruder_name', 'extruder') not in (None,
+                                                           'extruder'):
+            gcmd.respond_info("Filament buffer drives '%s', not this "
+                              "test's extruder — not used."
+                              % o.extruder_name)
+            return None
+        return {'obj': o, 'was_synced': bool(o.synced),
+                'trim0': float(o.ctrl.trim), 'timer': None,
+                'acc': self._buffer_acc_new()}
+
+    @staticmethod
+    def _buffer_acc_new():
+        return {'cmd': 0.0, 'fed': 0.0, 'last_e': None,
+                'zone_mm': {}, 'zone': None, 'pos3_entries': 0,
+                'pos3_run': 0.0, 'pos3_run_max': 0.0}
+
+    def _buffer_extruder_pos(self, o, eventtime):
+        try:
+            return float(o._extruder_pos(eventtime))
+        except Exception:
+            ex = self.printer.lookup_object('extruder')
+            mcu = self.printer.lookup_object('mcu')
+            return float(ex.find_past_position(
+                mcu.estimated_print_time(eventtime)))
+
+    def _buffer_tick(self, eventtime):
+        buf = self._buf_state
+        if buf is None or buf.get('timer') is None:
+            return self.reactor.NEVER
+        o, acc = buf['obj'], buf['acc']
+        try:
+            e = self._buffer_extruder_pos(o, eventtime)
+            mult = float(o.applied_mult) if o.synced else 0.0
+            zone = str(o.ctrl.zone)
+        except Exception:
+            return eventtime + self.BUFFER_SAMPLE_S
+        last = acc['last_e']
+        acc['last_e'] = e
+        if last is not None:
+            de = e - last
+            # forward extrusion only; a jump means the position was
+            # reset (G92), not a move
+            if 0.0 < de < 60.0 * self.BUFFER_SAMPLE_S * 10:
+                acc['cmd'] += de
+                acc['fed'] += mult * de
+                acc['zone_mm'][zone] = acc['zone_mm'].get(zone, 0.0) + de
+                if zone == 'pos3':
+                    acc['pos3_run'] += de
+                    acc['pos3_run_max'] = max(acc['pos3_run_max'],
+                                              acc['pos3_run'])
+        if zone == 'pos3' and acc['zone'] != 'pos3':
+            acc['pos3_entries'] += 1
+        if zone != 'pos3':
+            acc['pos3_run'] = 0.0
+        acc['zone'] = zone
+        return eventtime + self.BUFFER_SAMPLE_S
+
+    def _buffer_prepare(self, gcmd, buf):
+        """Sync the buffer for the test (an unsynced buffer leaves the
+        extruder dragging the filament through the idle buffer gears)
+        and start sampling it."""
+        o = buf['obj']
+        if not o.synced:
+            self.gcode.run_script_from_command("M400\nBUFFER_SYNC")
+        self._buf_state = buf
+        buf['timer'] = self.reactor.register_timer(self._buffer_tick,
+                                                   self.reactor.NOW)
+
+    def _buffer_restore(self, gcmd, buf):
+        """Stop sampling, put back the trim the run started with (the
+        test's slips would otherwise be learned and saved) and unsync
+        if the test synced it. Safe to call twice."""
+        if buf is None or buf.get('restored'):
+            return
+        buf['restored'] = True
+        if buf.get('timer') is not None:
+            self.reactor.unregister_timer(buf['timer'])
+            buf['timer'] = None
+        o = buf['obj']
+        try:
+            self.gcode.run_script_from_command("M400")
+            o.ctrl.trim = buf['trim0']
+            if not buf['was_synced'] and o.synced:
+                self.gcode.run_script_from_command("BUFFER_UNSYNC")
+        except Exception as e:
+            gcmd.respond_info("Could not restore the filament buffer "
+                              "(%s) — check BUFFER_STATUS; the trim it "
+                              "started with was %.4f." % (e, buf['trim0']))
+        if self._buf_state is buf:
+            self._buf_state = None
+
+    def _buffer_snapshot(self, buf):
+        a = buf['acc']
+        return {'cmd': a['cmd'], 'fed': a['fed'],
+                'zone_mm': dict(a['zone_mm']),
+                'pos3_entries': a['pos3_entries']}
+
+    def _buffer_step(self, buf, before):
+        """Per-step buffer data from the sampler totals."""
+        a = buf['acc']
+        cmd = a['cmd'] - before['cmd']
+        fed = a['fed'] - before['fed']
+        zone_mm = {z: a['zone_mm'].get(z, 0.0) - before['zone_mm'].get(z, 0.0)
+                   for z in a['zone_mm']}
+        out = {'cmd_mm': cmd, 'fed_mm': fed,
+               'ratio': (fed / cmd) if cmd > 1.0 else None,
+               'pos1_share': (zone_mm.get('pos1', 0.0) / cmd) if cmd > 1.0
+               else None,
+               'pos3_share': (zone_mm.get('pos3', 0.0) / cmd) if cmd > 1.0
+               else None,
+               'pos3_entries': a['pos3_entries'] - before['pos3_entries'],
+               'pos3_run_max': a['pos3_run_max'],
+               'trim': float(buf['obj'].ctrl.trim)}
+        out['limited'] = bool(out['pos1_share'] is not None
+                              and out['pos1_share']
+                              > self.BUFFER_LIMITED_SHARE)
+        return out
+
+    def _buf_scale(self, results):
+        """The buffer's own scale (rotation_distance error): median feed
+        ratio of the earlier steps, clamped 0.8–1.2; 1.0 until two."""
+        prior = sorted(r['buf']['ratio'] for r in results
+                       if (r.get('buf') or {}).get('ratio') is not None
+                       and not r.get('hard_fail'))
+        if len(prior) < 2:
+            return 1.0
+        n = len(prior)
+        m = (prior[n // 2] if n % 2
+             else (prior[n // 2 - 1] + prior[n // 2]) / 2.0)
+        return min(max(m, 0.8), 1.2)
+
+    def _check_buffer_feed(self, results):
+        if not results:
+            return None
+        b = results[-1].get('buf') or {}
+        if b.get('jam'):
+            return b['jam']
+        ratio = b.get('ratio')
+        if ratio is None or b.get('limited'):
+            return None
+        min_ratio = getattr(self, '_bdw_min_ratio', 0.0) or 0.0
+        if min_ratio <= 0:
+            return None
+        n_prior = sum(1 for r in results[:-1]
+                      if (r.get('buf') or {}).get('ratio') is not None)
+        limit = min_ratio if n_prior >= 2 else min(self.BDW_JAM_LEVEL,
+                                                   min_ratio)
+        rel = ratio / self._buf_scale(results[:-1])
+        if rel < limit:
+            return ("buffer measured %.0f %% of the commanded feed at "
+                    "%.1f mm³/s (limit %.0f %%) — the extruder is not "
+                    "taking the filament in"
+                    % (rel * 100, results[-1]['flow'], limit * 100))
+        return None
+
     # ─── Generic filament motion sensor (encoder) ─────────────────
     # Klipper's [filament_motion_sensor] (BTT SFS and similar) only
     # pulses every few mm and keeps no counter, but it records where the
@@ -4554,6 +4864,10 @@ new Chart(document.getElementById('cvChart'), {
         if enc_reason:
             self._hard_failure = enc_reason
             return enc_reason
+        buf_reason = self._check_buffer_feed(results)
+        if buf_reason:
+            self._hard_failure = buf_reason
+            return buf_reason
 
         if not results or len(results) < 3:
             return None
@@ -4830,6 +5144,10 @@ new Chart(document.getElementById('cvChart'), {
             fit_pct = (pwm - drift - fa) / (fb * flow) * 100
         b = r.get('bdw') or {}
         ratio = b.get('ratio')
+        if ratio is None and (r.get('buf') or {}).get('ratio') is not None:
+            bf = r['buf']
+            b = {'cmd_mm': bf['cmd_mm'], 'meas_mm': bf['fed_mm']}
+            ratio = bf['ratio']
         return {
             'idle': idle,
             'melt': melt,
@@ -5014,7 +5332,7 @@ new Chart(document.getElementById('cvChart'), {
 
     SLIP_ONSET_FRAC = 0.90   # feed below this × low-flow reading = slip
 
-    def _slip_onset(self, results):
+    def _slip_onset(self, results, key='bdw'):
         """Where partial slip starts, from BDWidth (report only).
 
         Feed ratios are scaled by the median of the first three steps
@@ -5022,11 +5340,12 @@ new Chart(document.getElementById('cvChart'), {
         Slip start = the lowest flow from which every higher step reads
         below SLIP_ONSET_FRAC, so a single noisy dropout lower down is
         ignored."""
-        steps = [(r['flow'], r['bdw']['ratio']) for r in results
-                 if (r.get('bdw') or {}).get('ratio') is not None]
+        steps = [(r['flow'], r[key]['ratio']) for r in results
+                 if (r.get(key) or {}).get('ratio') is not None
+                 and not (r.get(key) or {}).get('limited')]
         if len(steps) < 3:
             return None
-        why = self._bdw_reliability(results)
+        why = self._bdw_reliability(results) if key == 'bdw' else None
         if why:
             return {'onset': None, 'untrusted': why}
         first = sorted(v for _, v in steps[:3])
@@ -7139,6 +7458,7 @@ new Chart(document.getElementById('cvChart'), {
         self._lookup_tmc()
         self._mpc_state = None
         self._fan_state = []
+        self._buf_state = None
         try:
             self._run_find_max(gcmd)
         except _HardStop:
@@ -7146,6 +7466,8 @@ new Chart(document.getElementById('cvChart'), {
         finally:
             if getattr(self, '_fan_state', None):
                 self._chamber_fans_restore(gcmd, self._fan_state)
+            if getattr(self, '_buf_state', None):
+                self._buffer_restore(gcmd, self._buf_state)
             # MATERIAL= changed MPC: never leave it changed, even if the
             # run aborted before its own cleanup.
             st = getattr(self, '_mpc_state', None)
@@ -7207,6 +7529,11 @@ new Chart(document.getElementById('cvChart'), {
         #                 used to set MPC's filament density / heat
         #                 capacity for the test. Blank = unchanged.
         material = gcmd.get('MATERIAL', '').strip().upper()
+        #   BUFFER=<auto|none>  synced [filament_buffer] as the feed
+        #                 sensor when there is no bdwidth
+        buf_param = gcmd.get('BUFFER', self.cfg_buffer).strip()
+        #   SPOOLMAN=0    don't read the active spool from Spoolman
+        use_spoolman = gcmd.get_int('SPOOLMAN', 1, minval=0, maxval=1)
         enc_gap = gcmd.get_float('ENCODER_GAP', self.cfg_encoder_gap,
                                  minval=0.)
 
@@ -7238,6 +7565,32 @@ new Chart(document.getElementById('cvChart'), {
             gcmd.respond_info("TMC configuration check passed.")
             for info in infos:
                 gcmd.respond_info(info)
+
+        # ─── Spoolman: active spool's filament data ───
+        spool = self._spoolman_info(gcmd) if use_spoolman else {}
+        # Any field can be replaced for this run by its upper-case key
+        # on the command line (underscores for spaces).
+        params = gcmd.get_command_parameters()
+        for key, _path in self.spoolman_fields:
+            v = params.get(key.upper())
+            if v is not None and key != 'material':
+                spool[key] = v.replace('_', ' ')
+        if material:
+            material_src = 'MATERIAL='
+        elif spool.get('material'):
+            material = spool['material'].strip().upper()
+            material_src = 'Spoolman'
+        else:
+            material_src = None
+        spool.pop('material', None)
+        if spool:
+            gcmd.respond_info(
+                "Spoolman: %s%s" % (
+                    " ".join(x for x in (spool.get('filament_vendor'),
+                                         spool.get('filament_name'))
+                             if x) or 'spool %s' % spool.get('spool_id'),
+                    (" — material %s" % material)
+                    if material_src == 'Spoolman' else ""))
 
         # ─── Material → MPC filament constants (MATERIAL=) ───
         mpc_state = None
@@ -7320,7 +7673,9 @@ new Chart(document.getElementById('cvChart'), {
         sg_label = self._get_sg_label()
         meta = {
             'timestamp': timestamp,
-            'material': material or 'not specified',
+            'material': (material + (' (from Spoolman)'
+                                     if material_src == 'Spoolman' else ''))
+                        if material else 'not specified',
             'driver': '%s on %s (%s register, sample rate %.0f Hz)' % (
                 self.driver_type, self.stepper_name, sg_label,
                 1.0 / SAMPLE_INTERVAL),
@@ -7394,11 +7749,30 @@ new Chart(document.getElementById('cvChart'), {
                                    bdw['sample_time']))
         else:
             meta['bdwidth'] = 'not used'
+        for k, v in spool.items():
+            meta[k] = v
         # Generic encoder (Klipper filament_motion_sensor) only when no
         # bdwidth: bdwidth measures the feed ratio, an encoder can only
         # tell "the filament stopped".
-        enc = None
+        buf = None
         if bdw is None:
+            buf = self._resolve_buffer(gcmd, buf_param)
+            if buf is not None:
+                self._buffer_prepare(gcmd, buf)
+                o = buf['obj']
+                meta['motion_sensor'] = (
+                    'filament_buffer (%s at start, trim %.4f; feed = '
+                    'average applied multiplier; jam = %.0f mm at pos3)'
+                    % ('synced' if buf['was_synced'] else
+                       'synced by the test', buf['trim0'],
+                       self.cfg_buffer_jam_mm))
+                gcmd.respond_info(
+                    "Filament motion data: using the filament buffer "
+                    "(%s; trim %.4f is restored afterwards)."
+                    % ('already synced' if buf['was_synced']
+                       else 'synced for the test', buf['trim0']))
+        enc = None
+        if bdw is None and buf is None:
             enc = self._resolve_encoder(gcmd, enc_param, enc_gap)
             if enc is not None:
                 self._encoder_prepare(gcmd, enc)
@@ -7407,7 +7781,7 @@ new Chart(document.getElementById('cvChart'), {
                     ' stop when > %.1f mm without a pulse)'
                     % (enc['name'], enc['detection_length'],
                        enc['gap_limit']))
-        if bdw is None and enc is None:
+        if bdw is None and enc is None and buf is None:
             meta['motion_sensor'] = 'none'
             gcmd.respond_info(
                 "No filament motion sensor (bdwidth or "
@@ -7492,6 +7866,13 @@ new Chart(document.getElementById('cvChart'), {
                         return ("BDWidth saw %.0f %% of the expected feed "
                                 "after rep %d (%.0f of %.0f mm)"
                                 % (rel * 100, done, meas, cmd))
+                if buf is not None:
+                    run = buf['acc']['pos3_run']
+                    if run > self.cfg_buffer_jam_mm:
+                        return ("buffer slider held at its full end for "
+                                "%.0f mm of extrusion after rep %d — the "
+                                "extruder is not taking the filament in"
+                                % (run, done))
                 if enc is not None:
                     e = self._encoder_step(enc)
                     gap = e.get('gap_mm')
@@ -7501,7 +7882,11 @@ new Chart(document.getElementById('cvChart'), {
                                 % (gap, enc['gap_limit'], done))
                 return None
 
-            check_fn = (rep_check if (bdw is not None or enc is not None)
+            if buf is not None:
+                buf_before = self._buffer_snapshot(buf)
+                buf['acc']['pos3_run_max'] = buf['acc']['pos3_run']
+            check_fn = (rep_check if (bdw is not None or enc is not None
+                                      or buf is not None)
                         else None)
             r = self._measure_step(
                 gcmd, flow, step_duration, reps, rep_check=check_fn,
@@ -7549,6 +7934,32 @@ new Chart(document.getElementById('cvChart'), {
                                     " report only"
                                     if meta.get('bdwidth_untrusted')
                                     else ""))
+            if buf is not None:
+                self.gcode.run_script_from_command("M400")
+                self._buffer_tick(self.reactor.monotonic())
+                r['buf'] = bb = self._buffer_step(buf, buf_before)
+                if bb['pos3_run_max'] > self.cfg_buffer_jam_mm:
+                    bb['jam'] = ("buffer slider held at its full end for "
+                                 "%.0f mm of extrusion at %.1f mm³/s — the "
+                                 "extruder is not taking the filament in"
+                                 % (bb['pos3_run_max'], flow))
+                if bb.get('ratio') is not None:
+                    rel = bb['ratio'] / self._buf_scale(results)
+                    txt = ("buffer %.0f / %.0f mm (%.0f%%"
+                           % (bb['fed_mm'], bb['cmd_mm'], rel * 100))
+                    if bb['pos3_entries']:
+                        txt += ", full %dx" % bb['pos3_entries']
+                    txt += ")"
+                    if bb['limited']:
+                        txt += " BUFFER CAN'T KEEP UP (%.0f%% at pos1)" % (
+                            bb['pos1_share'] * 100)
+                        if 'buffer_limited_from' not in meta:
+                            meta['buffer_limited_from'] = (
+                                '%.1f mm³/s (slider at pos1 for %.0f %% of '
+                                'the step: the buffer feeds slower than the '
+                                'extruder pulls)'
+                                % (flow, bb['pos1_share'] * 100))
+                    parts.append(txt)
             if enc is not None:
                 r['enc'] = self._encoder_step(enc)
                 gap = r['enc'].get('gap_mm')
@@ -7683,6 +8094,8 @@ new Chart(document.getElementById('cvChart'), {
                 self._bdwidth_restore(gcmd, bdw)
             if enc is not None:
                 self._encoder_restore(gcmd, enc)
+            if buf is not None:
+                self._buffer_restore(gcmd, buf)
             if mpc_state is not None:
                 self._mpc_restore(gcmd, mpc_state)
             report_slip_onset()
@@ -7707,17 +8120,20 @@ new Chart(document.getElementById('cvChart'), {
                 self._chamber_fans_restore(gcmd, self._fan_state)
 
         def report_slip_onset():
-            s = self._slip_onset(results)
+            src = 'BDWidth' if bdw is not None else 'buffer'
+            s = self._slip_onset(results,
+                                 key='bdw' if bdw is not None else 'buf')
             if s is None:
                 return
             if s.get('untrusted'):
                 meta['slip_onset'] = ('not available — BDWidth does not '
                                       'track this filament reliably')
             elif s['onset'] is None:
-                meta['slip_onset'] = ('no slip seen (BDWidth feed stayed '
+                meta['slip_onset'] = ('no slip seen (%s feed stayed '
                                       'within %.0f %% of the low-flow '
                                       'reading up to %.1f mm³/s)'
-                                      % (s['frac'] * 100, s['max_tested']))
+                                      % (src, s['frac'] * 100,
+                                         s['max_tested']))
             else:
                 meta['slip_onset'] = (
                     '%.1f mm³/s (feed %.0f %% of the low-flow reading; '
@@ -7725,8 +8141,8 @@ new Chart(document.getElementById('cvChart'), {
                     % (s['onset'], s['onset_rel'] * 100,
                        ('%.1f mm³/s' % s['last_clean'])
                        if s['last_clean'] is not None else 'none'))
-            gcmd.respond_info("Slip start (BDWidth, report only): %s"
-                              % meta['slip_onset'])
+            gcmd.respond_info("Slip start (%s, report only): %s"
+                              % (src, meta['slip_onset']))
 
         def report_melt_knee():
             knee = self._melt_knee(results, meta)
