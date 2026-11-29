@@ -161,8 +161,8 @@ spoolman_url: http://localhost:7125   # none = don't read Spoolman
 `spoolman_fields` (see the template) picks which spool fields go into
 the CSV, as `csv key: spool field`.
 
-Setting these in the file is also how the `CRYD_FLOW_TEST` macro and the
-GUI use them — neither passes these parameters on.
+The `CRYD_FLOW_TEST` macro also takes them as parameters (blank = these
+defaults); the GUI page only uses the settings file.
 
 **Melt zone length**:
 - V6 / Revo Six: ~13 mm
@@ -211,8 +211,10 @@ TMC_FLOW_FIND_MAX START=25 COARSE_STEP=5 MAX=100 TEMP=240 MATERIAL=PLA
 | `SPOOLMAN` | 1 (command only) | 0 = don't read the active spool from Spoolman. |
 | `FILAMENT_NAME`, `FILAMENT_VENDOR`, … | from Spoolman | Replace one Spoolman field for this run (upper-case CSV key; underscores become spaces). |
 
-The `CRYD_FLOW_TEST` macro and the GUI do not pass these parameters on:
-set the config options above instead, and heat the hotend yourself.
+The `CRYD_FLOW_TEST` macro (and its presets) passes these on when you
+fill them in, so they appear in the Mainsail / Fluidd macro dialog;
+blank fields fall back to the settings file. The GUI page does not pass
+them.
 Use `COARSE_STEP=5` and `START` ≥ 25: with 10 mm³/s steps the stock
 StallGuard plateau trigger tends to fire on the normal curve.
 

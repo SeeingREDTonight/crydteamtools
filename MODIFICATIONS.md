@@ -203,8 +203,11 @@ normal SG curve.
 `BDWIDTH`, `BDW_MIN_RATIO`, `ENCODER`, `ENCODER_GAP`, `SETTLE` and `IDLE`
 take their defaults from the config options `bdwidth`, `bdw_min_ratio`,
 `encoder`, `encoder_gap`, `idle_settle` and `idle_measure` (listed in the
-settings template), so `CRYD_FLOW_TEST` and the GUI — which pass none of
-them — can use them too. `TEMP` and `MATERIAL` are command-only.
+settings template), so the GUI page can use them too. The
+`CRYD_FLOW_TEST` macro passes `TEMP`, `MATERIAL`, `BUFFER`, `BDWIDTH`,
+`MMU_ENCODER`, `ENCODER`, `BDW_MIN_RATIO`, `SETTLE`, `IDLE` and
+`SPOOLMAN` on when given, so they show in the Mainsail / Fluidd macro
+dialog.
 
 ### Filament buffer as the feed sensor
 

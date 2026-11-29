@@ -40,10 +40,12 @@ Run the StallGuard-based flow test (Auto-SGT → Coarse → Bisection → Verifi
 
 Defaults marked *config* can be set in `tmc_flow_test_settings.cfg`
 under `[tmc_flow_test]` (the lower-case name shown); the parameter on the
-command still overrides them for that run. That is also the way to use
-them with `CRYD_FLOW_TEST` and the GUI, which do not pass these
-parameters on. `TEMP` and `MATERIAL` are command-only — heat the hotend
-yourself (or call `TMC_FLOW_FIND_MAX` directly) when using the macro.
+command still overrides them for that run. The `CRYD_FLOW_TEST` macro
+(and the presets built on it) passes `TEMP`, `MATERIAL`, `BUFFER`,
+`BDWIDTH`, `MMU_ENCODER`, `ENCODER`, `BDW_MIN_RATIO`, `SETTLE`, `IDLE`
+and `SPOOLMAN` on when given, so they show in the Mainsail / Fluidd
+macro dialog; left blank, the config defaults apply. The GUI page does
+not pass them — set the config options for it.
 
 With a bdwidth or `[filament_motion_sensor]`, a step ends after the first
 rep that shows the filament stopped, instead of running all reps. If
