@@ -1013,7 +1013,7 @@ class TMCFlowTest:
                            "enc_gap_mm,"
                            "buf_cmd_mm,buf_fed_mm,buf_ratio,"
                            "buf_pos1_pct,buf_pos3_pct,buf_full_entries,"
-                           "buf_trim")
+                           "buf_trim,buf_full_max_mm")
             f.write(base_header + extra_header + data_header + "\n")
 
             # Heat per mm³ vs the fitted low-flow line, in % (only once
@@ -1148,6 +1148,7 @@ class TMCFlowTest:
                          '%.1f'),
                     f_or(bf.get('pos3_entries'), '%d'),
                     f_or(bf.get('trim'), '%.4f'),
+                    f_or(bf.get('pos3_run_max'), '%.1f'),
                 ]
                 f.write(base_row
                         + ("," + ",".join(extra_cols)
@@ -4307,6 +4308,11 @@ new Chart(document.getElementById('cvChart'), {
     # lowest rate means the extruder is not taking filament in (jam).
     # A slider held at its relaxed end means the buffer cannot keep up.
     BUFFER_SAMPLE_S = 0.1
+    # At high flow the slider overshoots deep into the full end before
+    # the lower rate takes effect (rate changes are spaced 0.2 s apart),
+    # and draining back out at 0.30x takes extrusion. So the jam distance
+    # grows with speed, and only a stay that is still going counts.
+    BUFFER_JAM_SECONDS = 1.0
     BUFFER_LIMITED_SHARE = 0.5   # share of a step at pos1 = can't keep up
 
     def _resolve_buffer(self, gcmd, param):
@@ -7868,7 +7874,9 @@ new Chart(document.getElementById('cvChart'), {
                                 % (rel * 100, done, meas, cmd))
                 if buf is not None:
                     run = buf['acc']['pos3_run']
-                    if run > self.cfg_buffer_jam_mm:
+                    jam_mm = max(self.cfg_buffer_jam_mm,
+                                 self.BUFFER_JAM_SECONDS * mm_s)
+                    if run > jam_mm:
                         return ("buffer slider held at its full end for "
                                 "%.0f mm of extrusion after rep %d — the "
                                 "extruder is not taking the filament in"
@@ -7938,11 +7946,16 @@ new Chart(document.getElementById('cvChart'), {
                 self.gcode.run_script_from_command("M400")
                 self._buffer_tick(self.reactor.monotonic())
                 r['buf'] = bb = self._buffer_step(buf, buf_before)
-                if bb['pos3_run_max'] > self.cfg_buffer_jam_mm:
+                jam_mm = max(self.cfg_buffer_jam_mm,
+                             self.BUFFER_JAM_SECONDS * flow
+                             / self.filament_area)
+                still = buf['acc']['pos3_run']
+                if still > jam_mm:
                     bb['jam'] = ("buffer slider held at its full end for "
-                                 "%.0f mm of extrusion at %.1f mm³/s — the "
+                                 "%.0f mm of extrusion at %.1f mm³/s, still "
+                                 "there at the end of the step — the "
                                  "extruder is not taking the filament in"
-                                 % (bb['pos3_run_max'], flow))
+                                 % (still, flow))
                 if bb.get('ratio') is not None:
                     rel = bb['ratio'] / self._buf_scale(results)
                     txt = ("buffer %.0f / %.0f mm (%.0f%%"
